@@ -4,9 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>סיכום ניתוחים</title>
+<meta name="claude:search" content="Hebrew dashboard summarising recent TradingView ideas for a list of coins. Shows long, short and untagged counts per coin as coloured bars; tap a coin to open its ideas and links, and switch between the last 4, 12 and 24 hours.">
 <style>
 :root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#171a21;--dim:#626978;--line:#dfe2e8;--long:#087f6d;--short:#c22f3d;--none:#8a909d}
-@media(prefers-color-scheme:dark){:root{--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c}}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c}
+:root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,"Segoe UI",Arial,sans-serif}
 main{max-width:860px;margin:auto;padding:24px 16px 64px}
@@ -50,8 +53,8 @@ a{color:inherit;font-weight:600}
 let data = __DATA__;
 const live = data === null;
 const labels = {long: "לונג", short: "שורט", none: "לא סומן"};
-const ranges = [[1, "24 שעות"], [3, "3 ימים"], [7, "7 ימים"]];
-let days = 3;
+const ranges = [[4, "4 שעות"], [12, "12 שעות"], [24, "24 שעות"], [72, "3 ימים"], [168, "7 ימים"]];
+let hours = 4;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -98,7 +101,7 @@ function ideaNode(idea) {
   return box;
 }
 function coinNode(coin) {
-  const since = Date.now() - days * 864e5;
+  const since = new Date(data.updated) - hours * 36e5;  // counted back from the last update
   const ideas = coin.ideas.filter(i => new Date(i.created) >= since);
   const box = el("details", "coin");
   box.dataset.key = "c" + coin.name;
@@ -121,16 +124,24 @@ function coinNode(coin) {
   box.append(...ideas.map(ideaNode));
   return box;
 }
+function showAge() {
+  if (!data) return;
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(data.updated)) / 6e4));
+  const age = minutes < 120 ? minutes + " דקות" : Math.round(minutes / 60) + " שעות";
+  const node = document.getElementById("updated");
+  node.textContent = "עודכן: " + new Date(data.updated).toLocaleString("he-IL") + " (לפני " + age + ")";
+  node.className = minutes > 120 ? "short" : "dim";
+}
 function draw() {
   const range = document.getElementById("range"), coins = document.getElementById("coins");
-  range.replaceChildren(...ranges.filter(([n]) => !data || n <= data.days).map(([n, text]) => {
+  range.replaceChildren(...ranges.filter(([n]) => !data || n <= data.days * 24).map(([n, text]) => {
     const button = el("button", "", text);
-    button.setAttribute("aria-pressed", n === days);
-    button.onclick = () => { days = n; draw(); };
+    button.setAttribute("aria-pressed", n === hours);
+    button.onclick = () => { hours = n; draw(); };
     return button;
   }));
   if (!data) return;
-  document.getElementById("updated").textContent = "עודכן: " + new Date(data.updated).toLocaleString("he-IL");
+  showAge();
   const open = new Set([...coins.querySelectorAll("details[open]")].map(d => d.dataset.key));
   coins.replaceChildren(...data.coins.map(coinNode));
   for (const box of coins.querySelectorAll("details")) if (open.has(box.dataset.key)) box.open = true;
@@ -143,6 +154,7 @@ async function poll() {
   setTimeout(poll, data ? 60000 : 3000);
 }
 draw();
+setInterval(showAge, 60000);
 if (live) poll();
 </script>
 </body>

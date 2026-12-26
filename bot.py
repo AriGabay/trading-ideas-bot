@@ -3,6 +3,7 @@
 
 python bot.py                      run the dashboard on http://localhost:8000
 python bot.py --build out.html     write a one-off static page instead
+    add --no-images for hosts that block remote images
 """
 import argparse
 import json
@@ -218,6 +219,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", metavar="FILE", help="write a static page and exit")
+    parser.add_argument("--no-images", action="store_true", help="leave chart images out")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--config", default=HERE / "coins.json")
     args = parser.parse_args()
@@ -230,6 +232,10 @@ def main():
             print(f"{coin['name']}: {error}", file=sys.stderr)
     if not any(coin["ideas"] for coin in data["coins"]):
         raise SystemExit("No ideas were collected; page not written.")
+    if args.no_images:
+        for coin in data["coins"]:
+            for idea in coin["ideas"]:
+                idea["image"] = None
     Path(args.build).write_text(render(data), encoding="utf-8")
     print(summary(data))
 

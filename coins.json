@@ -1,6 +1,6 @@
 {
-  "days": 7,
-  "max_pages": 3,
+  "days": 1,
+  "max_pages": 6,
   "refresh_minutes": 30,
   "coins": [
     { "name": "BTC", "symbols": ["BTCUSDT", "BTCUSD"] },
