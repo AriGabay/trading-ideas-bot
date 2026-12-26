@@ -1,0 +1,26 @@
+# Rebuilds the dashboard every hour and publishes it through the gh-pages branch.
+name: Publish dashboard
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: python3 -m unittest
+      - name: Build and publish
+        run: ./publish.sh
