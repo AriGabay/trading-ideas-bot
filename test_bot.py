@@ -11,13 +11,15 @@ def raw(id, direction=1, hours=1, **extra):
     return {"id": id, "name": f"idea {id}", "description": "text",
             "chart_url": f"https://www.tradingview.com/chart/X/{id}/",
             "created_at": (NOW - timedelta(hours=hours)).isoformat(),
-            "symbol": {"name": "BINANCE:X", "interval": "60", "direction": direction},
+            "symbol": {"name": "BINANCE:XUSDT", "short_name": "XUSDT", "interval": "60",
+                       "direction": direction, "base_currency_logo_id": "crypto/X"},
             "user": {"username": f"user{id}"}, "image": {"big": "https://img"},
             "likes_count": 2, **extra}
 
 
 def page(items, next=None):
-    data = {"k": {"data": {"ideas": {"data": {"items": items, "next": next, "total": 9}}}}}
+    data = {"k": {"data": {"ideas": {"data": {"items": items, "total": 9,
+                                                **({"next": next} if next else {})}}}}}
     return ('<script type="application/prs.init-data+json">{"other":1}</script>'
             f'<script type="application/prs.init-data+json">{json.dumps(data)}</script>')
 
@@ -46,12 +48,12 @@ class BotTest(unittest.TestCase):
             urls.append(url)
             return pages[len(urls) - 1]
 
-        ideas, cut = bot.collect_symbol("X", NOW - timedelta(days=7), 5, get, 0)
+        ideas, cut = bot.collect_list("symbols/X", NOW - timedelta(days=7), 5, get, 0)
         self.assertEqual(([i["id"] for i in ideas], cut), ([1], False))
         self.assertIn("/symbols/X/ideas/page-2/", urls[1])
 
     def test_page_limit_is_reported(self):
-        _, cut = bot.collect_symbol("X", NOW - timedelta(days=7), 2,
+        _, cut = bot.collect_list("symbols/X", NOW - timedelta(days=7), 2,
                                     lambda url: page([raw(1)], "n"), 0)
         self.assertTrue(cut)
 
@@ -69,6 +71,24 @@ class BotTest(unittest.TestCase):
         config = {"days": 7, "max_pages": 1, "coins": [{"name": "C", "symbols": ["BAD", "OK"]}]}
         coin = bot.collect(config, get, 0)["coins"][0]
         self.assertEqual((len(coin["ideas"]), coin["errors"]), (1, ["BAD: 404"]))
+
+    def test_other_coins_come_from_the_all_crypto_feed(self):
+        def symbol(short, logo):
+            return {"name": short, "short_name": short, "direction": 1,
+                    "base_currency_logo_id": logo}
+
+        feed = [raw(1, symbol=symbol("HYPEHUSD", "crypto/H")),
+                raw(2, symbol=symbol("HYPEUSDT.P", "crypto/H")),
+                raw(3, symbol=symbol("XAUUSDT.P", None)), raw(4), raw(5)]
+
+        def get(url):
+            return page(feed if "/markets/" in url else [raw(4)])
+
+        config = {"days": 7, "max_pages": 1, "coins": [{"name": "X", "symbols": ["XUSDT"]}]}
+        data = bot.collect(config, get, 0, {"crypto/OLD": "OLD"})
+        self.assertEqual({c["name"]: len(c["ideas"]) for c in data["coins"]},
+                         {"X": 2, "HYPE": 2, "OLD": 0})
+        self.assertEqual(data["defaults"], ["X"])
 
     def test_verdicts_fill_only_untagged_ideas(self):
         ideas, _ = bot.parse_page(page([raw(1, 1), raw(2, 0), raw(3, 0), raw(4, 0)]))

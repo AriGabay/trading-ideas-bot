@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>סיכום ניתוחים</title>
-<meta name="claude:search" content="Hebrew dashboard summarising recent TradingView ideas for a list of coins. Shows long, short and untagged counts per coin as coloured bars; tap a coin to open its ideas and links, and switch between the last 4, 12 and 24 hours.">
+<meta name="claude:search" content="Hebrew dashboard summarising recent TradingView ideas for a list of coins. Shows long, short and untagged counts per coin as coloured bars; tap a coin to open its ideas and links, add coins from a searchable list, and switch between the last 4, 12 and 24 hours.">
 <style>
 :root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#171a21;--dim:#626978;--line:#dfe2e8;--long:#087f6d;--short:#c22f3d;--none:#8a909d}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c}}
@@ -19,6 +19,13 @@ h1{font-size:24px;margin:0}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
 button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
 :focus-visible{outline:2px solid var(--long);outline-offset:2px}
+.range{flex-wrap:wrap}
+#picker{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
+#search{font:inherit;color:inherit;background:var(--bg);width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+#list{max-height:45vh;overflow-y:auto;margin-top:8px}
+#list label{display:flex;align-items:center;gap:12px;min-height:44px;border-bottom:1px solid var(--line);cursor:pointer}
+#list input{width:20px;height:20px;accent-color:var(--long)}
+#list .dim{margin-inline-start:auto}
 .coin{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
 summary{cursor:pointer;list-style:none}
 summary::-webkit-details-marker{display:none}
@@ -46,6 +53,10 @@ a{color:inherit;font-weight:600}
 <h1>סיכום ניתוחים מ-TradingView</h1>
 <div class="dim" id="updated">אוסף ניתוחים, זה לוקח בערך דקה…</div>
 <div class="range" id="range" role="group" aria-label="טווח זמן"></div>
+<section id="picker" hidden>
+<input id="search" type="search" placeholder="חיפוש מטבע, למשל SOL" aria-label="חיפוש מטבע" autocomplete="off">
+<div id="list"></div>
+</section>
 <div id="coins"></div>
 <p class="dim">הכיוון הוא מה שמחבר הניתוח סימן ב-TradingView. כוכבית (*) אומרת שהמחבר לא סימן, והכיוון נקבע לפי הטקסט. "בלי כיוון" הם ניתוחים שלא סומנו ושלא נקבע להם כיוון חד-משמעי. אין כאן ייעוץ השקעות.</p>
 </main>
@@ -55,6 +66,8 @@ const live = data === null;
 const labels = {long: "לונג", short: "שורט", none: "בלי כיוון"};
 const ranges = [[4, "4 שעות"], [12, "12 שעות"], [24, "24 שעות"], [72, "3 ימים"], [168, "7 ימים"]];
 let hours = 4;
+let chosen = null;  // {names, at}; null means the default list
+let settings = null;  // stored copy shared between devices, when the host offers one
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -101,9 +114,40 @@ function ideaNode(idea) {
   });
   return box;
 }
-function coinNode(coin) {
+function inRange(coin) {
   const since = new Date(data.updated) - hours * 36e5;  // counted back from the last update
-  const ideas = coin.ideas.filter(i => new Date(i.created) >= since);
+  return coin.ideas.filter(i => new Date(i.created) >= since);
+}
+function names() { return chosen ? chosen.names : data.defaults; }
+function adopt(saved) {  // the most recent choice wins, wherever it was made
+  if (!saved || !Array.isArray(saved.names) || (chosen && chosen.at >= saved.at)) return;
+  chosen = {names: saved.names.map(String), at: Number(saved.at) || 0};
+  if (data) draw();
+}
+function toggle(name) {
+  const now = names();
+  chosen = {names: now.includes(name) ? now.filter(n => n !== name) : [...now, name], at: Date.now()};
+  try { localStorage.setItem("coins", JSON.stringify(chosen)); } catch {}
+  if (settings) settings.set(chosen).catch(() => {});  // viewers may not write; the local copy remains
+  drawCoins();
+}
+function drawPicker() {
+  const query = document.getElementById("search").value.trim().toUpperCase();
+  const rows = data.coins.map(coin => [coin.name, inRange(coin).length])
+    .filter(([name]) => name.toUpperCase().includes(query))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  document.getElementById("list").replaceChildren(...rows.map(([name, n]) => {
+    const row = el("label"), box = el("input");
+    box.type = "checkbox";
+    box.checked = names().includes(name);
+    box.onchange = () => toggle(name);
+    row.append(box, el("strong", "", name), el("span", "dim", n === 1 ? "ניתוח אחד" : n ? n + " ניתוחים" : "אין בטווח הזה"));
+    return row;
+  }));
+  if (!rows.length) document.getElementById("list").append(el("p", "dim", "לא נמצא מטבע כזה ברשימה."));
+}
+function coinNode(coin) {
+  const ideas = inRange(coin);
   const box = el("details", "coin");
   box.dataset.key = "c" + coin.name;
   const head = el("summary"), top = el("div", "top"), bar = el("div", "bar");
@@ -134,7 +178,7 @@ function showAge() {
   node.className = minutes > 120 ? "short" : "dim";
 }
 function draw() {
-  const range = document.getElementById("range"), coins = document.getElementById("coins");
+  const range = document.getElementById("range");
   range.replaceChildren(...ranges.filter(([n]) => !data || n <= data.days * 24).map(([n, text]) => {
     const button = el("button", "", text);
     button.setAttribute("aria-pressed", n === hours);
@@ -142,9 +186,22 @@ function draw() {
     return button;
   }));
   if (!data) return;
+  const picker = document.getElementById("picker");
+  const add = el("button", "", "הוספת מטבעות");
+  add.setAttribute("aria-expanded", !picker.hidden);
+  add.onclick = () => { picker.hidden = !picker.hidden; draw(); };
+  range.append(add);
+  if (!picker.hidden) drawPicker();
   showAge();
+  drawCoins();
+}
+function drawCoins() {
+  const coins = document.getElementById("coins");
   const open = new Set([...coins.querySelectorAll("details[open]")].map(d => d.dataset.key));
-  coins.replaceChildren(...data.coins.map(coinNode));
+  const byName = new Map(data.coins.map(coin => [coin.name, coin]));
+  coins.replaceChildren(...data.errors.map(error => el("p", "short", error)), ...names().map(name =>
+    coinNode(byName.get(name) || {name, ideas: [], errors: [], truncated: false})));
+  if (!names().length) coins.append(el("p", "dim", "לא נבחרו מטבעות. לחץ על \"הוספת מטבעות\"."));
   for (const box of coins.querySelectorAll("details")) if (open.has(box.dataset.key)) box.open = true;
 }
 async function poll() {
@@ -154,7 +211,18 @@ async function poll() {
   } catch {}
   setTimeout(poll, data ? 60000 : 3000);
 }
+document.getElementById("search").oninput = drawPicker;
+try { adopt(JSON.parse(localStorage.getItem("coins"))); } catch {}
 draw();
+(async () => {
+  const db = await window.claude?.use?.("db");
+  if (!db) return;
+  const doc = db.doc("settings/coins");
+  const saved = await doc.get();
+  if (saved.exists) adopt(saved.data());
+  settings = doc;
+  if (chosen && !(saved.exists && saved.data().at >= chosen.at)) await doc.set(chosen);
+})().catch(() => {});
 setInterval(showAge, 60000);
 if (live) poll();
 </script>

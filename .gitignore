@@ -2,3 +2,4 @@ __pycache__/
 *.html
 !dashboard.html
 verdicts.json
+seen_coins.json
