@@ -70,6 +70,14 @@ class BotTest(unittest.TestCase):
         coin = bot.collect(config, get, 0)["coins"][0]
         self.assertEqual((len(coin["ideas"]), coin["errors"]), (1, ["BAD: 404"]))
 
+    def test_verdicts_fill_only_untagged_ideas(self):
+        ideas, _ = bot.parse_page(page([raw(1, 1), raw(2, 0), raw(3, 0), raw(4, 0)]))
+        data = {"coins": [{"ideas": ideas}]}
+        waiting = bot.apply_verdicts(data, {"1": "short", "2": "short", "3": "none"})
+        self.assertEqual([i["direction"] for i in ideas], ["long", "short", "none", "none"])
+        self.assertEqual([bool(i.get("inferred")) for i in ideas], [False, True, False, False])
+        self.assertEqual([i["id"] for i in waiting], [4])
+
     def test_render_cannot_be_broken_out_of(self):
         self.assertNotIn("</script><b>", bot.render({"t": "</script><b>"}))
 

@@ -47,12 +47,12 @@ a{color:inherit;font-weight:600}
 <div class="dim" id="updated">אוסף ניתוחים, זה לוקח בערך דקה…</div>
 <div class="range" id="range" role="group" aria-label="טווח זמן"></div>
 <div id="coins"></div>
-<p class="dim">הכיוון הוא מה שמחבר הניתוח סימן ב-TradingView. ניתוח שלא סומן נספר בנפרד. אין כאן ייעוץ השקעות.</p>
+<p class="dim">הכיוון הוא מה שמחבר הניתוח סימן ב-TradingView. כוכבית (*) אומרת שהמחבר לא סימן, והכיוון נקבע לפי הטקסט. "בלי כיוון" הם ניתוחים שלא סומנו ושלא נקבע להם כיוון חד-משמעי. אין כאן ייעוץ השקעות.</p>
 </main>
 <script>
 let data = __DATA__;
 const live = data === null;
-const labels = {long: "לונג", short: "שורט", none: "לא סומן"};
+const labels = {long: "לונג", short: "שורט", none: "בלי כיוון"};
 const ranges = [[4, "4 שעות"], [12, "12 שעות"], [24, "24 שעות"], [72, "3 ימים"], [168, "7 ימים"]];
 let hours = 4;
 
@@ -70,7 +70,7 @@ function ideaNode(idea) {
   const box = el("details", "idea");
   box.dataset.key = "i" + idea.id;
   const head = el("summary");
-  head.append(el("span", "tag " + idea.direction, labels[idea.direction]));
+  head.append(el("span", "tag " + idea.direction, labels[idea.direction] + (idea.inferred ? "*" : "")));
   const main = el("div");
   main.append(el("div", "title", idea.title));
   const when = new Date(idea.created).toLocaleString("he-IL", {day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"});
@@ -90,6 +90,7 @@ function ideaNode(idea) {
       image.onerror = () => image.remove();
       body.append(image);
     }
+    if (idea.inferred) body.append(el("p", "dim", "* המחבר לא סימן כיוון. " + labels[idea.direction] + " נקבע לפי הטקסט."));
     body.append(el("p", "", idea.text));
     const link = el("a", "", "לניתוח המלא ב-TradingView");
     link.href = idea.url;

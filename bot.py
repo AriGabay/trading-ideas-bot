@@ -4,6 +4,11 @@
 python bot.py                      run the dashboard on http://localhost:8000
 python bot.py --build out.html     write a one-off static page instead
     add --no-images for hosts that block remote images
+
+Judging ideas whose author set no direction (done by a reader, not by keywords):
+python bot.py --collect data.json            collect, and list untagged ideas not judged yet
+python bot.py --verdict 123=short 456=none   record what their text says
+python bot.py --build out.html --from data.json
 """
 import argparse
 import json
@@ -21,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 SITE = "https://www.tradingview.com"
 USER_AGENT = "trading-ideas-bot/1.0"
 REQUEST_DELAY = 1.0
+VERDICTS = HERE / "verdicts.json"
 DIRECTIONS = {0: "none", 1: "long", 2: "short"}
 INIT_DATA = re.compile(
     r'<script type="application/prs\.init-data\+json"[^>]*>(.*?)</script>', re.S
@@ -139,6 +145,38 @@ def collect(config, get=fetch, delay=REQUEST_DELAY):
     return {"updated": now.isoformat(), "days": config["days"], "coins": coins}
 
 
+def load_verdicts(path=VERDICTS):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def save_verdicts(pairs, path=VERDICTS):
+    verdicts = load_verdicts(path)
+    for pair in pairs:
+        match = re.fullmatch(r"(\d+)=(long|short|none)", pair)
+        if not match:
+            raise SystemExit(f"Expected ID=long|short|none, got {pair!r}")
+        verdicts[match[1]] = match[2]
+    path.write_text(json.dumps(verdicts, indent=1), encoding="utf-8")
+
+
+def apply_verdicts(data, verdicts):
+    """Fill in untagged ideas from verdicts. A direction the author set is never changed.
+
+    Returns the untagged ideas that nobody has judged yet.
+    """
+    waiting = {}
+    for coin in data["coins"]:
+        for idea in coin["ideas"]:
+            if idea["direction"] != "none":
+                continue
+            verdict = verdicts.get(str(idea["id"]))
+            if verdict is None:
+                waiting[idea["id"]] = idea
+            elif verdict != "none":
+                idea["direction"], idea["inferred"] = verdict, True
+    return list(waiting.values())
+
+
 def load_config(path):
     config = json.loads(Path(path).read_text(encoding="utf-8"))
     for coin in config["coins"]:
@@ -171,6 +209,7 @@ def serve(config_path, port):
                 for coin in fresh["coins"]:
                     if coin["errors"] and not coin["ideas"] and coin["name"] in old:
                         coin["ideas"] = old[coin["name"]]["ideas"]
+                apply_verdicts(fresh, load_verdicts())
                 state["data"] = fresh
                 print("Updated:", summary(fresh), flush=True)
             except (Exception, SystemExit) as error:
@@ -219,19 +258,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", metavar="FILE", help="write a static page and exit")
+    parser.add_argument("--collect", metavar="FILE", help="save collected ideas and exit")
+    parser.add_argument("--from", dest="source", metavar="FILE", help="build from --collect output")
+    parser.add_argument("--verdict", nargs="+", metavar="ID=DIR", help="record directions and exit")
     parser.add_argument("--no-images", action="store_true", help="leave chart images out")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--config", default=HERE / "coins.json")
     args = parser.parse_args()
-    if not args.build:
+    if args.verdict:
+        save_verdicts(args.verdict)
+        return
+    if not args.build and not args.collect:
         serve(args.config, args.port)
         return
-    data = collect(load_config(args.config))
+    if args.source:
+        data = json.loads(Path(args.source).read_text(encoding="utf-8"))
+    else:
+        data = collect(load_config(args.config))
     for coin in data["coins"]:
         for error in coin["errors"]:
             print(f"{coin['name']}: {error}", file=sys.stderr)
     if not any(coin["ideas"] for coin in data["coins"]):
-        raise SystemExit("No ideas were collected; page not written.")
+        raise SystemExit("No ideas were collected; nothing written.")
+    if args.collect:
+        Path(args.collect).write_text(json.dumps(data), encoding="utf-8")
+    waiting = apply_verdicts(data, load_verdicts())
+    if args.collect:
+        for idea in waiting:
+            print(f"UNTAGGED {idea['id']} {idea['title']} || {' '.join(idea['text'].split())}\n")
+        print(summary(data))
+        return
     if args.no_images:
         for coin in data["coins"]:
             for idea in coin["ideas"]:
