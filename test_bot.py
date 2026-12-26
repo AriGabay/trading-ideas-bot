@@ -1,0 +1,78 @@
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+
+import bot
+
+NOW = datetime.now(timezone.utc)
+
+
+def raw(id, direction=1, hours=1, **extra):
+    return {"id": id, "name": f"idea {id}", "description": "text",
+            "chart_url": f"https://www.tradingview.com/chart/X/{id}/",
+            "created_at": (NOW - timedelta(hours=hours)).isoformat(),
+            "symbol": {"name": "BINANCE:X", "interval": "60", "direction": direction},
+            "user": {"username": f"user{id}"}, "image": {"big": "https://img"},
+            "likes_count": 2, **extra}
+
+
+def page(items, next=None):
+    data = {"k": {"data": {"ideas": {"data": {"items": items, "next": next, "total": 9}}}}}
+    return ('<script type="application/prs.init-data+json">{"other":1}</script>'
+            f'<script type="application/prs.init-data+json">{json.dumps(data)}</script>')
+
+
+class BotTest(unittest.TestCase):
+    def test_directions(self):
+        ideas, more = bot.parse_page(page([raw(1, 1), raw(2, 2), raw(3, 0)]))
+        self.assertEqual([i["direction"] for i in ideas], ["long", "short", "none"])
+        self.assertFalse(more)
+
+    def test_skips_education_scripts_and_foreign_links(self):
+        ideas, _ = bot.parse_page(page([raw(1, is_education=True), raw(2, is_script=True),
+                                        raw(3, chart_url="javascript:alert(1)"), raw(4)]))
+        self.assertEqual([i["id"] for i in ideas], [4])
+
+    def test_changed_page_is_an_error_not_zero_ideas(self):
+        with self.assertRaises(bot.IdeasError):
+            bot.parse_page("<html></html>")
+        self.assertEqual(bot.parse_page(page([])), ([], False))
+
+    def test_paging_stops_when_page_is_all_old(self):
+        pages = [page([raw(1), raw(2, hours=999)], "n"), page([raw(3, hours=999)], "n")]
+        urls = []
+
+        def get(url):
+            urls.append(url)
+            return pages[len(urls) - 1]
+
+        ideas, cut = bot.collect_symbol("X", NOW - timedelta(days=7), 5, get, 0)
+        self.assertEqual(([i["id"] for i in ideas], cut), ([1], False))
+        self.assertIn("/symbols/X/ideas/page-2/", urls[1])
+
+    def test_page_limit_is_reported(self):
+        _, cut = bot.collect_symbol("X", NOW - timedelta(days=7), 2,
+                                    lambda url: page([raw(1)], "n"), 0)
+        self.assertTrue(cut)
+
+    def test_merge_removes_repeats_and_sorts(self):
+        ideas, _ = bot.parse_page(page([raw(1, hours=5), raw(2, hours=1), raw(2, hours=1),
+                                        raw(3, hours=9, name="IDEA 2", user={"username": "user2"})]))
+        self.assertEqual([i["id"] for i in bot.merge(ideas)], [2, 1])
+
+    def test_failed_symbol_does_not_hide_the_other(self):
+        def get(url):
+            if "/BAD/" in url:
+                raise bot.IdeasError("404")
+            return page([raw(1)])
+
+        config = {"days": 7, "max_pages": 1, "coins": [{"name": "C", "symbols": ["BAD", "OK"]}]}
+        coin = bot.collect(config, get, 0)["coins"][0]
+        self.assertEqual((len(coin["ideas"]), coin["errors"]), (1, ["BAD: 404"]))
+
+    def test_render_cannot_be_broken_out_of(self):
+        self.assertNotIn("</script><b>", bot.render({"t": "</script><b>"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

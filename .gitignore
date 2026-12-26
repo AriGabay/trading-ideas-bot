@@ -1,0 +1,3 @@
+__pycache__/
+*.html
+!dashboard.html

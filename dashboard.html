@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>סיכום ניתוחים</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#171a21;--dim:#626978;--line:#dfe2e8;--long:#087f6d;--short:#c22f3d;--none:#8a909d}
+@media(prefers-color-scheme:dark){:root{--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,"Segoe UI",Arial,sans-serif}
+main{max-width:860px;margin:auto;padding:24px 16px 64px}
+h1{font-size:24px;margin:0}
+.dim{color:var(--dim);font-size:14px}
+.range{display:flex;gap:8px;margin:16px 0}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+:focus-visible{outline:2px solid var(--long);outline-offset:2px}
+.coin{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.coin>summary{padding:16px}
+.top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 20px}
+.top strong{font-size:20px;min-width:56px}
+.long{color:var(--long)}.short{color:var(--short)}.none{color:var(--dim)}
+.count{font-weight:600}
+.bar{display:flex;gap:2px;height:8px;margin-top:10px;border-radius:4px;overflow:hidden;background:var(--line)}
+.bar i{background:var(--none)}.bar .long{background:var(--long)}.bar .short{background:var(--short)}
+.note{padding:0 16px 12px;margin:0}
+.idea{border-top:1px solid var(--line)}
+.idea>summary{display:grid;grid-template-columns:64px 1fr;gap:0 12px;padding:12px 16px}
+.idea>summary:hover{background:var(--bg)}
+.tag{font-weight:600;font-size:14px;padding-top:2px}
+.title{overflow-wrap:anywhere;unicode-bidi:plaintext;text-align:right}
+.body{padding:0 16px 16px}
+.body img{display:block;width:100%;border-radius:8px;border:1px solid var(--line)}
+.body p{white-space:pre-line;overflow-wrap:anywhere;unicode-bidi:plaintext;text-align:start}
+a{color:inherit;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>סיכום ניתוחים מ-TradingView</h1>
+<div class="dim" id="updated">אוסף ניתוחים, זה לוקח בערך דקה…</div>
+<div class="range" id="range" role="group" aria-label="טווח זמן"></div>
+<div id="coins"></div>
+<p class="dim">הכיוון הוא מה שמחבר הניתוח סימן ב-TradingView. ניתוח שלא סומן נספר בנפרד. אין כאן ייעוץ השקעות.</p>
+</main>
+<script>
+let data = __DATA__;
+const live = data === null;
+const labels = {long: "לונג", short: "שורט", none: "לא סומן"};
+const ranges = [[1, "24 שעות"], [3, "3 ימים"], [7, "7 ימים"]];
+let days = 3;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;  // never innerHTML: idea text is untrusted
+  return node;
+}
+function interval(value) {
+  if (!/^\d+$/.test(value)) return value;
+  return value % 60 ? value + "m" : value / 60 + "h";
+}
+function ideaNode(idea) {
+  const box = el("details", "idea");
+  box.dataset.key = "i" + idea.id;
+  const head = el("summary");
+  head.append(el("span", "tag " + idea.direction, labels[idea.direction]));
+  const main = el("div");
+  main.append(el("div", "title", idea.title));
+  const when = new Date(idea.created).toLocaleString("he-IL", {day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"});
+  const meta = el("div", "dim");  // each part in <bdi>, so Hebrew and English do not reorder
+  [when, interval(idea.interval), idea.author, idea.likes + " לייקים"].filter(Boolean)
+    .forEach((part, n) => meta.append(n ? " · " : "", el("bdi", "", part)));
+  main.append(meta);
+  head.append(main);
+  box.append(head);
+  box.addEventListener("toggle", () => {  // build on first open, so images load on demand
+    if (!box.open || box.children.length > 1) return;
+    const body = el("div", "body");
+    if (idea.image) {
+      const image = el("img");
+      image.src = idea.image;
+      image.alt = "הגרף של הניתוח";
+      image.onerror = () => image.remove();
+      body.append(image);
+    }
+    body.append(el("p", "", idea.text));
+    const link = el("a", "", "לניתוח המלא ב-TradingView");
+    link.href = idea.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    body.append(link);
+    box.append(body);
+  });
+  return box;
+}
+function coinNode(coin) {
+  const since = Date.now() - days * 864e5;
+  const ideas = coin.ideas.filter(i => new Date(i.created) >= since);
+  const box = el("details", "coin");
+  box.dataset.key = "c" + coin.name;
+  const head = el("summary"), top = el("div", "top"), bar = el("div", "bar");
+  top.append(el("strong", "", coin.name));
+  for (const direction of ["long", "short", "none"]) {
+    const n = ideas.filter(i => i.direction === direction).length;
+    top.append(el("span", "count " + direction, n + " " + labels[direction]));
+    if (n) {
+      const part = el("i", direction);
+      part.style.flex = n;
+      bar.append(part);
+    }
+  }
+  head.append(top, bar);
+  box.append(head);
+  if (!ideas.length) box.append(el("p", "note dim", "אין ניתוחים בטווח הזה."));
+  if (coin.truncated) box.append(el("p", "note dim", "יש הרבה ניתוחים למטבע הזה, ולכן נאספו רק העדכניים ביותר ולא כל מה שפורסם בטווח."));
+  for (const error of coin.errors) box.append(el("p", "note short", error));
+  box.append(...ideas.map(ideaNode));
+  return box;
+}
+function draw() {
+  const range = document.getElementById("range"), coins = document.getElementById("coins");
+  range.replaceChildren(...ranges.filter(([n]) => !data || n <= data.days).map(([n, text]) => {
+    const button = el("button", "", text);
+    button.setAttribute("aria-pressed", n === days);
+    button.onclick = () => { days = n; draw(); };
+    return button;
+  }));
+  if (!data) return;
+  document.getElementById("updated").textContent = "עודכן: " + new Date(data.updated).toLocaleString("he-IL");
+  const open = new Set([...coins.querySelectorAll("details[open]")].map(d => d.dataset.key));
+  coins.replaceChildren(...data.coins.map(coinNode));
+  for (const box of coins.querySelectorAll("details")) if (open.has(box.dataset.key)) box.open = true;
+}
+async function poll() {
+  try {
+    const fresh = await (await fetch("data.json")).json();
+    if (fresh && (!data || fresh.updated !== data.updated)) { data = fresh; draw(); }
+  } catch {}
+  setTimeout(poll, data ? 60000 : 3000);
+}
+draw();
+if (live) poll();
+</script>
+</body>
+</html>

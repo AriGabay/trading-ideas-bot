@@ -1,0 +1,11 @@
+{
+  "days": 7,
+  "max_pages": 3,
+  "refresh_minutes": 30,
+  "coins": [
+    { "name": "BTC", "symbols": ["BTCUSDT", "BTCUSD"] },
+    { "name": "ETH", "symbols": ["ETHUSDT", "ETHUSD"] },
+    { "name": "BNB", "symbols": ["BNBUSDT", "BNBUSD"] },
+    { "name": "ENA", "symbols": ["ENAUSDT", "ENAUSD"] }
+  ]
+}
