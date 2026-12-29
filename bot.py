@@ -21,7 +21,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,7 +29,10 @@ HERE = Path(__file__).resolve().parent
 SITE = "https://www.tradingview.com"
 USER_AGENT = "trading-ideas-bot/1.0"
 REQUEST_DELAY = 1.0
-WORKERS = 6
+# TradingView blocks a server that asks for too much, so each update reads only the coins
+# that have waited longest: this many with recent ideas, and this many quiet ones.
+ACTIVE_PER_RUN = 16
+QUIET_PER_RUN = 8
 VERDICTS = HERE / "verdicts.json"
 KNOWN_COINS = HERE / "known_coins.json"  # shipped starting list, {logo id: name}
 SEEN_COINS = HERE / "seen_coins.json"  # coins met since then, local only
@@ -45,6 +47,10 @@ INIT_DATA = re.compile(
 
 class IdeasError(Exception):
     """A page could not be fetched or understood."""
+
+
+class Blocked(IdeasError):
+    """TradingView refuses this server for now."""
 
 
 class NoSuchPage(IdeasError):
@@ -117,6 +123,8 @@ def fetch(url, tries=2):
     except urllib.error.HTTPError as error:
         if error.code == 404:
             raise NoSuchPage("TradingView החזיר שגיאה 404") from error
+        if error.code in (403, 429):  # asking again would only make it worse
+            raise Blocked(f"TradingView החזיר שגיאה {error.code}") from error
         problem = IdeasError(f"TradingView החזיר שגיאה {error.code}")
     except OSError as error:
         problem = IdeasError(f"אין חיבור ל-TradingView: {error}")
@@ -126,8 +134,11 @@ def fetch(url, tries=2):
     raise problem
 
 
-def collect_list(path, since, max_pages, get=fetch, delay=REQUEST_DELAY):
-    """Return (ideas since the cutoff, whether the page limit cut the list short)."""
+def collect_list(path, since, max_pages, get=fetch, delay=REQUEST_DELAY, seen=()):
+    """Return (ideas since the cutoff, whether the page limit cut the list short).
+
+    Stops at a page that adds nothing to the idea ids in seen.
+    """
     ideas = []
     for page in range(1, max_pages + 1):
         part = "" if page == 1 else f"page-{page}/"
@@ -137,7 +148,9 @@ def collect_list(path, since, max_pages, get=fetch, delay=REQUEST_DELAY):
         # The list is ordered by last update, so old ideas can sit between new ones.
         recent = [i for i in found if datetime.fromisoformat(i["created"]) >= since]
         ideas += recent
-        if not has_next or (found and not recent):
+        # The all-crypto feed also has gold and stocks, which are not kept and so never seen.
+        new = [i for i in recent if i["id"] not in seen and (i["coin"] or path != ALL_CRYPTO)]
+        if not has_next or (found and not new):
             return ideas, False
     return ideas, True
 
@@ -168,9 +181,9 @@ def name_coins(ideas, known):
 
 
 def still_recent(previous, since):
-    """Return {coin name: ideas} of an earlier result that are still in range."""
+    """Return {coin name: ideas} of earlier results that are still in range."""
     kept = {}
-    for coin in (previous or {"coins": []})["coins"]:
+    for coin in [coin for data in previous for coin in data["coins"]]:
         for idea in coin["ideas"]:
             if datetime.fromisoformat(idea["created"]) >= since:
                 idea = dict(idea)
@@ -180,52 +193,67 @@ def still_recent(previous, since):
     return kept
 
 
-def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=None):
-    """Collect every coin from its own pages and from the all-crypto feed.
+def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=()):
+    """Collect new ideas and add them to those of the previous results.
 
-    The feed alone misses about a quarter of the ideas. The configured coins and those with
-    recent ideas are read every time, and the quiet ones in turns, a quarter each time.
+    The all-crypto feed misses about a quarter of the ideas, so coins are also read from
+    their own pages: the configured ones every time, the others in turns.
     """
     known = {} if known is None else known
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=config["days"])
     kept = still_recent(previous, since)
+    seen = {idea["id"] for ideas in kept.values() for idea in ideas}
+    read_at = {}  # {coin name: when its own pages were last read}
+    for data in previous:
+        for name, when in data.get("read_at", {}).items():
+            read_at[name] = max(when, read_at.get(name, ""))
     defaults = [coin["name"] for coin in config["coins"]]
+    blocked = []
 
-    def read(path, max_pages):
+    def read(path):
+        if blocked:
+            return [], False, blocked[0]
+        limit = ALL_CRYPTO_PAGES if path == ALL_CRYPTO else config["max_pages"]
         try:
-            return *collect_list(path, since, max_pages, get, delay), None
+            return *collect_list(path, since, limit, get, delay, seen), None
         except IdeasError as error:
+            if isinstance(error, Blocked):
+                blocked.append(error)
             return [], False, error
 
-    with ThreadPoolExecutor(WORKERS) as pool:
-        configured = [(coin["name"], symbol, pool.submit(read, f"symbols/{symbol}", config["max_pages"]))
-                      for coin in config["coins"] for symbol in coin["symbols"]]
-        feed, _, error = pool.submit(read, ALL_CRYPTO, ALL_CRYPTO_PAGES).result()
-        errors = [f"רשימת כל המטבעות: {error}"] if error else []
-        name_coins(feed, known)
-        active = {known[idea["coin"][0]] for idea in feed if idea["coin"]} | set(kept)
-        others = sorted(set(known.values()) - set(defaults))
-        quiet = [name for name in others if name not in active]
-        turn = int(now.timestamp() // 900) % 4
-        chosen = [name for name in others if name in active] + quiet[turn::4]
-        extra = [(name, pool.submit(read, f"symbols/{name}{quote}", config["max_pages"]))
-                 for name in chosen for quote in ("USDT", "USD")]
+    by_name = {}
+    for coin in config["coins"]:
+        entry = by_name[coin["name"]] = {"name": coin["name"], "ideas": [], "truncated": False,
+                                         "errors": []}
+        for symbol in coin["symbols"]:
+            ideas, cut, error = read(f"symbols/{symbol}")
+            entry["ideas"] += ideas
+            entry["truncated"] |= cut
+            if error and not isinstance(error, Blocked):
+                entry["errors"].append(f"{symbol}: {error}")
+    feed, _, error = read(ALL_CRYPTO)
+    errors = [f"רשימת כל המטבעות: {error}"] if error and not blocked else []
+    name_coins(feed, known)
 
-    by_name = {name: {"name": name, "ideas": [], "truncated": False, "errors": []}
-               for name in defaults}
-    for name, symbol, result in configured:
-        ideas, cut, error = result.result()
-        by_name[name]["ideas"] += ideas
-        by_name[name]["truncated"] |= cut
-        if error:
-            by_name[name]["errors"].append(f"{symbol}: {error}")
+    active = {known[idea["coin"][0]] for idea in feed if idea["coin"]} | set(kept)
+    often = [name for name in config.get("often", []) if name not in defaults]
+    waiting = sorted(set(known.values()) - set(defaults) - set(often),
+                     key=lambda name: (read_at.get(name, ""), name))
+    turn = often + [n for n in waiting if n in active][:ACTIVE_PER_RUN] \
+        + [n for n in waiting if n not in active][:QUIET_PER_RUN]
     problems = {}
-    for name, result in extra:
-        ideas, _, error = result.result()
-        feed += ideas
-        if error and not isinstance(error, NoSuchPage):
-            problems.setdefault(name, []).append(str(error))
+    for name in turn:
+        for quote in ("USDT", "USD"):
+            ideas, _, error = read(f"symbols/{name}{quote}")
+            feed += ideas
+            if error and not isinstance(error, (NoSuchPage, Blocked)):
+                problems.setdefault(name, []).append(f"{name}{quote}: {error}")
+        if not blocked:
+            read_at[name] = now.isoformat()
+    if blocked:
+        errors.append(f"{blocked[0]}, ולכן העדכון הזה חלקי. מה שנאסף קודם נשאר.")
+
     name_coins(feed, known)
     for name in sorted(set(known.values()) - set(defaults)):
         by_name[name] = {"name": name, "ideas": [], "truncated": False,
@@ -238,10 +266,10 @@ def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=None):
         coin["ideas"] = [{k: v for k, v in idea.items() if k != "coin"}
                          for idea in merge(coin["ideas"] + kept.get(name, []))]
     return {"updated": now.isoformat(), "days": config["days"], "defaults": defaults,
-            "errors": errors, "coins": list(by_name.values())}
+            "errors": errors, "coins": list(by_name.values()), "read_at": read_at}
 
 
-def collect_and_remember(config, previous=None):
+def collect_and_remember(config, previous=()):
     known = {}
     for path in (KNOWN_COINS, SEEN_COINS):
         if path.exists():
@@ -309,7 +337,7 @@ def serve(config_path, port):
             try:
                 config = load_config(config_path)  # re-read, so list edits apply live
                 minutes = max(5, config["refresh_minutes"])
-                fresh = collect_and_remember(config, state["data"])
+                fresh = collect_and_remember(config, [state["data"]] if state["data"] else [])
                 apply_verdicts(fresh, load_verdicts())
                 state["data"] = fresh
                 print("Updated:", summary(fresh), flush=True)
@@ -364,7 +392,8 @@ def main():
     parser.add_argument("--build", metavar="FILE", help="write a static page and exit")
     parser.add_argument("--collect", metavar="FILE", help="save collected ideas and exit")
     parser.add_argument("--from", dest="source", metavar="FILE", help="build from --collect output")
-    parser.add_argument("--previous", metavar="FILE", help="earlier results to keep ideas from")
+    parser.add_argument("--previous", metavar="FILE", nargs="+", default=[],
+                        help="earlier results to keep ideas from; missing files are skipped")
     parser.add_argument("--data", metavar="FILE", help="with --build, also save the page's data")
     parser.add_argument("--verdict", nargs="+", metavar="ID=DIR", help="record directions and exit")
     parser.add_argument("--no-images", action="store_true", help="leave chart images out")
@@ -380,9 +409,8 @@ def main():
     if args.source:
         data = json.loads(Path(args.source).read_text(encoding="utf-8"))
     else:
-        previous = None
-        if args.previous and Path(args.previous).exists():
-            previous = json.loads(Path(args.previous).read_text(encoding="utf-8"))
+        previous = [json.loads(Path(name).read_text(encoding="utf-8"))
+                    for name in args.previous if Path(name).exists()]
         data = collect_and_remember(load_config(args.config), previous)
     for error in data["errors"]:
         print(error, file=sys.stderr)

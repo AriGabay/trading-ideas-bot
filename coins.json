@@ -2,6 +2,7 @@
   "days": 2,
   "max_pages": 12,
   "refresh_minutes": 15,
+  "often": ["SOL", "DOGE", "ZEC", "ARB", "INJ"],
   "coins": [
     { "name": "BTC", "symbols": ["BTCUSDT", "BTCUSD"] },
     { "name": "ETH", "symbols": ["ETHUSDT", "ETHUSD"] },

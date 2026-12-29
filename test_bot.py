@@ -1,7 +1,6 @@
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest import mock
 
 import bot
 
@@ -103,33 +102,51 @@ class BotTest(unittest.TestCase):
         self.assertEqual([(c["name"], len(c["ideas"]), c["errors"]) for c in data["coins"]],
                          [("X", 2, [])])
 
-    def test_quiet_coins_are_all_read_within_four_turns(self):
-        known = {f"crypto/{n}": f"C{n}" for n in range(10)}
-        urls = []
+    def test_coins_are_read_in_turns(self):
+        known = {f"crypto/{n}": f"C{n}" for n in range(20)}
+        urls, previous = [], []
 
         def get(url):
             urls.append(url)
             return page([])
 
-        class Clock(datetime):
-            turn = 0
-
-            @classmethod
-            def now(cls, tz=None):
-                return NOW + timedelta(minutes=15 * cls.turn)
-
-        with mock.patch.object(bot, "datetime", Clock):
-            for Clock.turn in range(4):
-                bot.collect({"days": 7, "max_pages": 1, "coins": []}, get, 0, dict(known))
+        for _ in range(3):
+            previous = [bot.collect({"days": 7, "max_pages": 1, "coins": [], "often": ["C5"]},
+                                    get, 0, dict(known), previous)]
         for name in known.values():
-            self.assertEqual(sum(f"/{name}USDT/" in url for url in urls), 1)
+            times = sum(f"/{name}USDT/" in url for url in urls)
+            self.assertIn(times, (3,) if name == "C5" else (1, 2))
+
+    def test_block_stops_the_run_and_keeps_earlier_ideas(self):
+        ideas, _ = bot.parse_page(page([raw(1)]))
+        previous = {"coins": [{"name": "X", "ideas": ideas}]}
+        calls = []
+
+        def get(url):
+            calls.append(url)
+            raise bot.Blocked("403")
+
+        config = {"days": 7, "max_pages": 3, "coins": [{"name": "X", "symbols": ["XUSDT", "XUSD"]}]}
+        data = bot.collect(config, get, 0, {"crypto/Y": "Y"}, [previous])
+        self.assertEqual((len(calls), len(data["errors"]), data["read_at"]), (1, 1, {}))
+        self.assertEqual((len(data["coins"][0]["ideas"]), data["coins"][0]["errors"]), (1, []))
+
+    def test_paging_stops_at_ideas_already_seen(self):
+        calls = []
+
+        def get(url):
+            calls.append(url)
+            return page([raw(len(calls))], "n")
+
+        bot.collect_list("symbols/X", NOW - timedelta(days=7), 9, get, 0, {2, 3})
+        self.assertEqual(len(calls), 2)
 
     def test_previous_ideas_are_kept_while_in_range(self):
         ideas, _ = bot.parse_page(page([raw(1, 0), raw(2, hours=999), raw(3)]))
         ideas[0].update(direction="short", inferred=True)
         previous = {"coins": [{"name": "X", "ideas": ideas}]}
         config = {"days": 7, "max_pages": 1, "coins": [{"name": "X", "symbols": ["XUSDT"]}]}
-        coin = bot.collect(config, lambda url: page([raw(3, 2)]), 0, None, previous)["coins"][0]
+        coin = bot.collect(config, lambda url: page([raw(3, 2)]), 0, None, [previous])["coins"][0]
         self.assertEqual({i["id"]: i["direction"] for i in coin["ideas"]}, {1: "none", 3: "short"})
         self.assertFalse(any("inferred" in i for i in coin["ideas"]))
 
