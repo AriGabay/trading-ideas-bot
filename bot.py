@@ -211,7 +211,7 @@ def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=()):
     defaults = [coin["name"] for coin in config["coins"]]
     blocked = []
 
-    def read(path):
+    def read(path, seen=seen):
         if blocked:
             return [], False, blocked[0]
         limit = ALL_CRYPTO_PAGES if path == ALL_CRYPTO else config["max_pages"]
@@ -222,16 +222,21 @@ def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=()):
                 blocked.append(error)
             return [], False, error
 
+    # Stopping early can leave a hole further down, so one configured coin per run is read
+    # to the end.
+    whole = min(defaults, key=lambda name: read_at.get(name, ""), default=None)
     by_name = {}
     for coin in config["coins"]:
         entry = by_name[coin["name"]] = {"name": coin["name"], "ideas": [], "truncated": False,
                                          "errors": []}
         for symbol in coin["symbols"]:
-            ideas, cut, error = read(f"symbols/{symbol}")
+            ideas, cut, error = read(f"symbols/{symbol}", () if coin["name"] == whole else seen)
             entry["ideas"] += ideas
             entry["truncated"] |= cut
             if error and not isinstance(error, Blocked):
                 entry["errors"].append(f"{symbol}: {error}")
+    if whole and not blocked:
+        read_at[whole] = now.isoformat()
     feed, _, error = read(ALL_CRYPTO)
     errors = [f"רשימת כל המטבעות: {error}"] if error and not blocked else []
     name_coins(feed, known)

@@ -131,6 +131,20 @@ class BotTest(unittest.TestCase):
         self.assertEqual((len(calls), len(data["errors"]), data["read_at"]), (1, 1, {}))
         self.assertEqual((len(data["coins"][0]["ideas"]), data["coins"][0]["errors"]), (1, []))
 
+    def test_one_configured_coin_per_run_is_read_to_the_end(self):
+        ideas, _ = bot.parse_page(page([raw(1)]))
+        previous = {"coins": [{"name": "A", "ideas": ideas}], "read_at": {"A": "2026"}}
+        urls = []
+
+        def get(url):
+            urls.append(url)
+            return page([raw(1)], "n")
+
+        config = {"days": 7, "max_pages": 3, "coins": [{"name": n, "symbols": [n]} for n in "AB"]}
+        data = bot.collect(config, get, 0, {}, [previous])
+        self.assertEqual([sum(f"/symbols/{n}/" in url for url in urls) for n in "AB"], [1, 3])
+        self.assertGreater(data["read_at"]["B"], data["read_at"]["A"])
+
     def test_paging_stops_at_ideas_already_seen(self):
         calls = []
 
