@@ -6,9 +6,9 @@
 <title>סיכום ניתוחים</title>
 <meta name="claude:search" content="Hebrew dashboard summarising recent TradingView ideas for a list of coins. Shows long, short and untagged counts per coin as coloured bars; tap a coin to open its ideas and links, add coins from a searchable list, and switch between the last 4, 12 and 24 hours.">
 <style>
-:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#171a21;--dim:#626978;--line:#dfe2e8;--long:#087f6d;--short:#c22f3d;--none:#8a909d}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c}}
-:root[data-theme=dark]{color-scheme:dark;--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c}
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#171a21;--dim:#626978;--line:#dfe2e8;--long:#087f6d;--short:#c22f3d;--none:#8a909d;--gold:#a87400}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c;--gold:#f0b93a}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#11141a;--card:#1a1e27;--text:#e9ebf0;--dim:#9ba2b1;--line:#2d3340;--long:#35b8a2;--short:#f4707b;--none:#747c8c;--gold:#f0b93a}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,"Segoe UI",Arial,sans-serif}
@@ -45,8 +45,17 @@ summary::-webkit-details-marker{display:none}
 .bar i{background:var(--none)}.bar .long{background:var(--long)}.bar .short{background:var(--short)}
 .note{padding:0 16px 12px;margin:0}
 .idea{border-top:1px solid var(--line)}
-.idea>summary{display:grid;grid-template-columns:64px 1fr;gap:0 12px;padding:12px 16px}
+.idea>summary{display:grid;grid-template-columns:64px 1fr 44px;gap:0 12px;padding:12px 16px}
 .idea>summary:hover{background:var(--bg)}
+.star{width:44px;height:44px;padding:0;border:0;background:none;color:var(--dim);font-size:24px;line-height:1}
+.star[aria-pressed=true]{background:none;color:var(--gold)}
+.idea.fav{border-inline-start:4px solid var(--gold)}
+#favs{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
+#favs p{margin:0 0 8px}
+#favs form{display:flex;gap:8px}
+#favs input{font:inherit;color:inherit;background:var(--bg);flex:1;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+#favnames{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+#favnames:empty{display:none}
 .tag{font-weight:600;font-size:14px;padding-top:2px}
 .title{overflow-wrap:anywhere;unicode-bidi:plaintext;text-align:right}
 .body{padding:0 16px 16px}
@@ -77,6 +86,11 @@ a{color:inherit;font-weight:600}
 <input id="search" type="search" placeholder="חיפוש מטבע, למשל SOL" aria-label="חיפוש מטבע" autocomplete="off">
 <div id="list"></div>
 </section>
+<section id="favs" hidden>
+<p class="dim">יוצרים מועדפים. לחיצה על שם מסירה אותו.</p>
+<div id="favnames"></div>
+<form id="favform"><input id="favname" placeholder="שם משתמש ב-TradingView" aria-label="שם היוצר להוספה" autocomplete="off" autocapitalize="off" required><button>הוספה</button></form>
+</section>
 <div id="coins"></div>
 <p class="dim">הכיוון הוא מה שמחבר הניתוח סימן ב-TradingView. כוכבית (*) אומרת שהמחבר לא סימן, והכיוון נקבע לפי הטקסט. "בלי כיוון" הם ניתוחים שלא סומנו ושלא נקבע להם כיוון חד-משמעי. אין כאן ייעוץ השקעות.</p>
 </main>
@@ -90,8 +104,10 @@ const publicSite = "https://arigabay.github.io/trading-ideas-bot/";
 const labels = {long: "לונג", short: "שורט", none: "בלי כיוון"};
 const ranges = [[4, "4 שעות"], [12, "12 שעות"], [24, "24 שעות"], [48, "48 שעות"], [72, "3 ימים"], [168, "7 ימים"]];
 let hours = 4;
-let chosen = null;  // {names, at}; null means the default list
-let settings = null;  // stored copy shared between devices, when the host offers one
+let onlyFavorites = false;
+// Each choice is {names, at}, or null before one was made. doc is a copy shared between
+// devices, when the host offers one.
+const saved = {coins: {choice: null, doc: null}, authors: {choice: null, doc: null}};
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -104,7 +120,8 @@ function interval(value) {
   return value % 60 ? value + "m" : value / 60 + "h";
 }
 function ideaNode(idea) {
-  const box = el("details", "idea");
+  const favorite = isFavorite(idea.author);
+  const box = el("details", favorite ? "idea fav" : "idea");
   box.dataset.key = "i" + idea.id;
   const head = el("summary");
   head.append(el("span", "tag " + idea.direction, labels[idea.direction] + (idea.inferred ? "*" : "")));
@@ -115,7 +132,11 @@ function ideaNode(idea) {
   [when, interval(idea.interval), idea.author, idea.likes + " לייקים"].filter(Boolean)
     .forEach((part, n) => meta.append(n ? " · " : "", el("bdi", "", part)));
   main.append(meta);
-  head.append(main);
+  const star = el("button", "star", favorite ? "★" : "☆");
+  star.setAttribute("aria-pressed", favorite);
+  star.setAttribute("aria-label", idea.author + ", יוצר מועדף");
+  star.onclick = event => { event.preventDefault(); toggleAuthor(idea.author); };  // do not open the idea
+  head.append(main, star);
   box.append(head);
   box.addEventListener("toggle", () => {  // build on first open, so images load on demand
     if (!box.open || box.children.length > 1) return;
@@ -138,22 +159,47 @@ function ideaNode(idea) {
   });
   return box;
 }
+function isFavorite(author) {
+  return authors().some(name => name.toLowerCase() === author.toLowerCase());
+}
 function inRange(coin) {
   const since = new Date(data.updated) - hours * 36e5;  // counted back from the last update
   return coin.ideas.filter(i => new Date(i.created) >= since);
 }
-function names() { return chosen ? chosen.names : data.defaults; }
-function adopt(saved) {  // the most recent choice wins, wherever it was made
-  if (!saved || !Array.isArray(saved.names) || (chosen && chosen.at >= saved.at)) return;
-  chosen = {names: saved.names.map(String), at: Number(saved.at) || 0};
+function shown(coin) { return inRange(coin).filter(i => !onlyFavorites || isFavorite(i.author)); }
+function names() { return saved.coins.choice ? saved.coins.choice.names : data.defaults; }
+function authors() { return saved.authors.choice ? saved.authors.choice.names : []; }
+function adopt(key, other) {  // the most recent choice wins, wherever it was made
+  const mine = saved[key].choice;
+  if (!other || !Array.isArray(other.names) || (mine && mine.at >= other.at)) return;
+  saved[key].choice = {names: other.names.map(String), at: Number(other.at) || 0};
   if (data) draw();
+}
+function choose(key, list) {
+  const choice = saved[key].choice = {names: list, at: Date.now()};
+  try { localStorage.setItem(key, JSON.stringify(choice)); } catch {}
+  saved[key].doc?.set(choice).catch(() => {});  // viewers may not write; the local copy remains
 }
 function toggle(name) {
   const now = names();
-  chosen = {names: now.includes(name) ? now.filter(n => n !== name) : [...now, name], at: Date.now()};
-  try { localStorage.setItem("coins", JSON.stringify(chosen)); } catch {}
-  if (settings) settings.set(chosen).catch(() => {});  // viewers may not write; the local copy remains
+  choose("coins", now.includes(name) ? now.filter(n => n !== name) : [...now, name]);
   drawCoins();
+}
+function toggleAuthor(author) {
+  const same = name => name.toLowerCase() === author.toLowerCase();
+  choose("authors", isFavorite(author) ? authors().filter(name => !same(name)) : [...authors(), author]);
+  drawFavorites();
+  drawCoins();
+}
+function drawFavorites() {
+  document.getElementById("favs").hidden = !onlyFavorites;
+  document.getElementById("favnames").replaceChildren(...authors().map(name => {
+    const button = el("button");
+    button.append(el("bdi", "", name), " ✕");
+    button.setAttribute("aria-label", "הסרת " + name + " מהמועדפים");
+    button.onclick = () => toggleAuthor(name);
+    return button;
+  }));
 }
 function drawPicker() {
   const query = document.getElementById("search").value.trim().toUpperCase();
@@ -171,7 +217,7 @@ function drawPicker() {
   if (!rows.length) document.getElementById("list").append(el("p", "dim", "לא נמצא מטבע כזה ברשימה."));
 }
 function coinNode(coin) {
-  const ideas = inRange(coin);
+  const ideas = shown(coin);
   const box = el("details", "coin");
   box.dataset.key = "c" + coin.name;
   const head = el("summary"), top = el("div", "top"), bar = el("div", "bar");
@@ -214,18 +260,33 @@ function draw() {
   const add = el("button", "", "הוספת מטבעות");
   add.setAttribute("aria-expanded", !picker.hidden);
   add.onclick = () => { picker.hidden = !picker.hidden; draw(); };
-  range.append(add);
+  const favorites = el("button", "", "★ מועדפים");
+  favorites.setAttribute("aria-pressed", onlyFavorites);
+  favorites.onclick = () => { onlyFavorites = !onlyFavorites; draw(); };
+  range.append(add, favorites);
   if (!picker.hidden) drawPicker();
   showAge();
+  drawFavorites();
   drawCoins();
 }
 function drawCoins() {
   const coins = document.getElementById("coins");
   const open = new Set([...coins.querySelectorAll("details[open]")].map(d => d.dataset.key));
   const byName = new Map(data.coins.map(coin => [coin.name, coin]));
-  coins.replaceChildren(...data.errors.map(error => el("p", "short", error)), ...names().map(name =>
-    coinNode(byName.get(name) || {name, ideas: [], errors: [], truncated: false})));
-  if (!names().length) coins.append(el("p", "dim", "לא נבחרו מטבעות. לחץ על \"הוספת מטבעות\"."));
+  const errors = data.errors.map(error => el("p", "short", error));
+  if (onlyFavorites) {  // favorites are shown on every coin, not only the chosen ones
+    const some = data.coins.filter(coin => shown(coin).length);
+    const mine = coin => { const n = names().indexOf(coin.name); return n < 0 ? Infinity : n; };
+    some.sort((a, b) => mine(a) === mine(b) ? shown(b).length - shown(a).length : mine(a) - mine(b));
+    coins.replaceChildren(...errors, ...some.map(coinNode));
+    if (!some.length) coins.append(el("p", "dim", authors().length
+      ? "אין ניתוחים של היוצרים המועדפים בטווח הזה. אפשר לבחור טווח ארוך יותר."
+      : "עוד לא סימנת יוצרים. לחץ על הכוכב ליד ניתוח, או הוסף שם כאן למעלה."));
+  } else {
+    coins.replaceChildren(...errors, ...names().map(name =>
+      coinNode(byName.get(name) || {name, ideas: [], errors: [], truncated: false})));
+    if (!names().length) coins.append(el("p", "dim", "לא נבחרו מטבעות. לחץ על \"הוספת מטבעות\"."));
+  }
   for (const box of coins.querySelectorAll("details")) if (open.has(box.dataset.key)) box.open = true;
 }
 function take(fresh) {  // returns how many ideas were not here before
@@ -327,16 +388,23 @@ function setUpSync() {
   box.append(button, status, setup);
 }
 document.getElementById("search").oninput = drawPicker;
-try { adopt(JSON.parse(localStorage.getItem("coins"))); } catch {}
+document.getElementById("favform").onsubmit = event => {
+  event.preventDefault();
+  const input = document.getElementById("favname"), name = input.value.trim().replace(/^@/, "");
+  if (name && !isFavorite(name)) toggleAuthor(name);
+  input.value = "";
+};
+for (const key of Object.keys(saved)) try { adopt(key, JSON.parse(localStorage.getItem(key))); } catch {}
 draw();
 (async () => {
   const db = await window.claude?.use?.("db");
   if (!db) return;
-  const doc = db.doc("settings/coins");
-  const saved = await doc.get();
-  if (saved.exists) adopt(saved.data());
-  settings = doc;
-  if (chosen && !(saved.exists && saved.data().at >= chosen.at)) await doc.set(chosen);
+  for (const [key, own] of Object.entries(saved)) {
+    const doc = db.doc("settings/" + key), stored = await doc.get();
+    if (stored.exists) adopt(key, stored.data());
+    own.doc = doc;
+    if (own.choice && !(stored.exists && stored.data().at >= own.choice.at)) await doc.set(own.choice);
+  }
 })().catch(() => {});
 setInterval(showAge, 60000);
 setUpSync();
