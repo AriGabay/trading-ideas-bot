@@ -23,6 +23,7 @@ button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:va
 #sync{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px}
 #sync button{background:var(--long);border-color:var(--long);color:var(--bg);font-weight:600}
 #sync button:disabled{opacity:.6;cursor:default}
+#sync .plain{background:var(--card);border-color:var(--line);color:var(--text);font-weight:400}
 #key{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:12px}
 #key p,#key ol{margin:0 0 12px;padding-inline-start:0}#key ol{padding-inline-start:20px}
 #key input{font:inherit;color:inherit;background:var(--bg);width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
@@ -60,12 +61,12 @@ a{color:inherit;font-weight:600}
 <div class="dim" id="updated">אוסף ניתוחים, זה לוקח בערך דקה…</div>
 <div id="sync"></div>
 <form id="key" hidden>
-<p><strong>הפעלת הכפתור במכשיר הזה (פעם אחת)</strong></p>
+<p><strong>הפעלת סנכרון מיידי במכשיר הזה (פעם אחת)</strong></p>
+<p>לבעל האתר בלבד. כדי להתחיל איסוף חדש, GitHub דורש אישור מהחשבון שלך.</p>
 <ol>
-<li>פותחים את <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">דף יצירת המפתח ב-GitHub</a>.</li>
-<li>ב-Repository access בוחרים Only select repositories, ואת המאגר <bdi id="repo"></bdi>.</li>
-<li>ב-Permissions מוסיפים Actions עם הרשאת Read and write, ולא שום דבר אחר.</li>
-<li>יוצרים את המפתח ומדביקים אותו כאן.</li>
+<li>פותחים את <a id="newkey" target="_blank" rel="noopener noreferrer">דף המפתח ב-GitHub</a>. רוב השדות כבר מלאים.</li>
+<li>תחת Repository access בוחרים Only select repositories, ואז את <bdi id="repo"></bdi>.</li>
+<li>לוחצים Generate token, מעתיקים את המפתח ומדביקים כאן.</li>
 </ol>
 <input id="token" type="password" placeholder="github_pat_…" aria-label="מפתח GitHub" autocomplete="off" required>
 <button>שמירה ועדכון</button>
@@ -246,6 +247,17 @@ function github(path, token, options = {}) {
     headers: {Accept: "application/vnd.github.raw+json", ...(token && {Authorization: "Bearer " + token})}});
 }
 function readToken() { try { return localStorage.getItem("token"); } catch { return null; } }
+async function latest(token) {  // from the branch: the site itself takes longer to refresh
+  const path = "/contents/data.json?ref=gh-pages";
+  let file = token ? await github(path, token) : null;
+  if (!file?.ok) file = await github(path);  // the key may cover Actions only
+  if (!file.ok) file = await fetch("data.json", {cache: "no-cache"});
+  if (!file.ok) throw new Error(file.status);
+  return file.json();
+}
+function added(n) {
+  return n === 0 ? "אין ניתוחים חדשים." : n === 1 ? "נוסף ניתוח אחד." : "נוספו " + n + " ניתוחים.";
+}
 async function sync(token, say) {
   const asked = Date.now();
   const reply = await github("/actions/workflows/publish.yml/dispatches", token,
@@ -259,17 +271,10 @@ async function sync(token, say) {
   while (Date.now() - asked < 6 * 6e4) {
     say("אוסף עכשיו מ-TradingView… " + Math.round((Date.now() - asked) / 1000) + " שניות");
     await new Promise(done => setTimeout(done, 10000));
-    let fresh;
-    try {  // read from the branch: the site itself takes longer to refresh
-      const path = "/contents/data.json?ref=gh-pages";
-      let file = await github(path, token);
-      if (!file.ok) file = await github(path);  // the key may cover Actions only
-      if (file.ok) fresh = await file.json();
-    } catch {}
+    const fresh = await latest(token).catch(() => null);
     // A build that was already running when the button was pressed does not count.
     if (fresh && new Date(fresh.updated) >= asked - 5000) {
-      const n = take(fresh);
-      return say(n === 0 ? "מסונכרן. אין ניתוחים חדשים." : n === 1 ? "מסונכרן. נוסף ניתוח אחד." : "מסונכרן. נוספו " + n + " ניתוחים.");
+      return say("מסונכרן. " + added(take(fresh)));
     }
   }
   say("העדכון לא הסתיים בזמן. הנתונים הקודמים נשארו.", true);
@@ -289,23 +294,37 @@ function setUpSync() {
   const say = (text, bad) => { status.textContent = text; status.className = bad ? "short" : "dim"; };
   const run = async () => {
     const token = readToken();
-    if (!token) { form.hidden = !form.hidden; return; }
     button.disabled = true;
-    say("שולח בקשה…");
-    try { await sync(token, say); } catch { say("אין חיבור ל-GitHub. נסה שוב.", true); }
+    say(token ? "שולח בקשה…" : "בודק…");
+    try {
+      if (token) await sync(token, say);
+      else {  // without a key: load the newest finished update
+        const n = take(await latest());
+        const time = when => new Date(when).toLocaleTimeString("he-IL", {hour: "2-digit", minute: "2-digit"});
+        const quarter = 15 * 6e4, next = Math.ceil(Date.now() / quarter) * quarter;
+        say("נטען העדכון האחרון, מ-" + time(data.updated) + ". " + added(n) + " האיסוף הבא מ-TradingView: " + time(next) + ".");
+        setup.hidden = false;
+      }
+    } catch { say("אין חיבור ל-GitHub. נסה שוב.", true); }
     button.disabled = false;
   };
   button.onclick = run;
+  const setup = el("button", "plain", "הפעלת סנכרון מיידי");
+  setup.type = "button";
+  setup.hidden = true;
+  setup.onclick = () => { form.hidden = !form.hidden; };
+  document.getElementById("newkey").href = "https://github.com/settings/personal-access-tokens/new?"
+    + new URLSearchParams({name: "Update button", target_name: hosted[1], expires_in: 366, actions: "write"});
   document.getElementById("repo").textContent = repo;
   form.onsubmit = event => {
     event.preventDefault();
     const input = document.getElementById("token");
     try { localStorage.setItem("token", input.value.trim()); } catch { return say("הדפדפן חוסם שמירה, ולכן אי אפשר להפעיל את הכפתור.", true); }
     input.value = "";
-    form.hidden = true;
+    form.hidden = setup.hidden = true;
     run();
   };
-  box.append(button, status);
+  box.append(button, status, setup);
 }
 document.getElementById("search").oninput = drawPicker;
 try { adopt(JSON.parse(localStorage.getItem("coins"))); } catch {}
