@@ -102,17 +102,18 @@ class BotTest(unittest.TestCase):
         self.assertEqual([(c["name"], len(c["ideas"]), c["errors"]) for c in data["coins"]],
                          [("X", 2, [])])
 
-    def test_coins_are_read_in_turns(self):
-        known = {f"crypto/{n}": f"C{n}" for n in range(20)}
+    def test_coins_are_read_in_turns_within_the_request_limit(self):
+        known = {f"crypto/{n}": f"C{n}" for n in range(100)}
         urls, previous = [], []
 
         def get(url):
             urls.append(url)
             return page([])
 
-        for _ in range(3):
+        for run in range(1, 4):
             previous = [bot.collect({"days": 7, "max_pages": 1, "coins": [], "often": ["C5"]},
                                     get, 0, dict(known), previous)]
+            self.assertLessEqual(len(urls), run * (bot.REQUESTS_PER_RUN + 1))
         for name in known.values():
             times = sum(f"/{name}USDT/" in url for url in urls)
             self.assertIn(times, (3,) if name == "C5" else (1, 2))

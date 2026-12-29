@@ -29,10 +29,9 @@ HERE = Path(__file__).resolve().parent
 SITE = "https://www.tradingview.com"
 USER_AGENT = "trading-ideas-bot/1.0"
 REQUEST_DELAY = 1.0
-# TradingView blocks a server that asks for too much, so each update reads only the coins
-# that have waited longest: this many with recent ideas, and this many quiet ones.
-ACTIVE_PER_RUN = 16
-QUIET_PER_RUN = 8
+# TradingView refuses a build server after about 60 requests in a row. The configured coins
+# come first, and the others share what is left of this many, longest wait first.
+REQUESTS_PER_RUN = 45
 VERDICTS = HERE / "verdicts.json"
 KNOWN_COINS = HERE / "known_coins.json"  # shipped starting list, {logo id: name}
 SEEN_COINS = HERE / "seen_coins.json"  # coins met since then, local only
@@ -210,13 +209,19 @@ def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=()):
             read_at[name] = max(when, read_at.get(name, ""))
     defaults = [coin["name"] for coin in config["coins"]]
     blocked = []
+    requests = 0
+
+    def counted(url):
+        nonlocal requests
+        requests += 1
+        return get(url)
 
     def read(path, seen=seen):
         if blocked:
             return [], False, blocked[0]
         limit = ALL_CRYPTO_PAGES if path == ALL_CRYPTO else config["max_pages"]
         try:
-            return *collect_list(path, since, limit, get, delay, seen), None
+            return *collect_list(path, since, limit, counted, delay, seen), None
         except IdeasError as error:
             if isinstance(error, Blocked):
                 blocked.append(error)
@@ -245,11 +250,18 @@ def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=()):
     often = [name for name in config.get("often", []) if name not in defaults]
     waiting = sorted(set(known.values()) - set(defaults) - set(often),
                      key=lambda name: (read_at.get(name, ""), name))
-    turn = often + [n for n in waiting if n in active][:ACTIVE_PER_RUN] \
-        + [n for n in waiting if n not in active][:QUIET_PER_RUN]
+    busy = [name for name in waiting if name in active]
+    quiet = [name for name in waiting if name not in active]
+    turn = []
+    while busy or quiet:  # two coins with recent ideas for each quiet one
+        turn += busy[:2] + quiet[:1]
+        busy, quiet = busy[2:], quiet[1:]
     problems = {}
-    for name in turn:
-        for quote in ("USDT", "USD"):
+    for name in often + turn:
+        if blocked or (requests >= REQUESTS_PER_RUN and name not in often):
+            break
+        # The USD pair of a quiet coin is almost always empty; the feed covers it.
+        for quote in ("USDT", "USD") if name in active or name in often else ("USDT",):
             ideas, _, error = read(f"symbols/{name}{quote}")
             feed += ideas
             if error and not isinstance(error, (NoSuchPage, Blocked)):
