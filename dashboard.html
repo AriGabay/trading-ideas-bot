@@ -20,6 +20,12 @@ button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--
 button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
 :focus-visible{outline:2px solid var(--long);outline-offset:2px}
 .range{flex-wrap:wrap}
+#sync{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px}
+#sync button{background:var(--long);border-color:var(--long);color:var(--bg);font-weight:600}
+#sync button:disabled{opacity:.6;cursor:default}
+#key{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:12px}
+#key p,#key ol{margin:0 0 12px;padding-inline-start:0}#key ol{padding-inline-start:20px}
+#key input{font:inherit;color:inherit;background:var(--bg);width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
 #picker{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
 #search{font:inherit;color:inherit;background:var(--bg);width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
 #list{max-height:45vh;overflow-y:auto;margin-top:8px}
@@ -52,6 +58,19 @@ a{color:inherit;font-weight:600}
 <main>
 <h1>סיכום ניתוחים מ-TradingView</h1>
 <div class="dim" id="updated">אוסף ניתוחים, זה לוקח בערך דקה…</div>
+<div id="sync"></div>
+<form id="key" hidden>
+<p><strong>הפעלת הכפתור במכשיר הזה (פעם אחת)</strong></p>
+<ol>
+<li>פותחים את <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">דף יצירת המפתח ב-GitHub</a>.</li>
+<li>ב-Repository access בוחרים Only select repositories, ואת המאגר <bdi id="repo"></bdi>.</li>
+<li>ב-Permissions מוסיפים Actions עם הרשאת Read and write, ולא שום דבר אחר.</li>
+<li>יוצרים את המפתח ומדביקים אותו כאן.</li>
+</ol>
+<input id="token" type="password" placeholder="github_pat_…" aria-label="מפתח GitHub" autocomplete="off" required>
+<button>שמירה ועדכון</button>
+<p class="dim">המפתח נשמר רק בדפדפן הזה. לא לשתף אותו.</p>
+</form>
 <div class="range" id="range" role="group" aria-label="טווח זמן"></div>
 <section id="picker" hidden>
 <input id="search" type="search" placeholder="חיפוש מטבע, למשל SOL" aria-label="חיפוש מטבע" autocomplete="off">
@@ -63,8 +82,12 @@ a{color:inherit;font-weight:600}
 <script>
 let data = __DATA__;
 const live = data === null;
+// On GitHub Pages the address names the repository whose workflow rebuilds this page.
+const hosted = /^([\w-]+)\.github\.io$/.exec(location.hostname);
+const repo = hosted && hosted[1] + "/" + location.pathname.split("/")[1];
+const publicSite = "https://arigabay.github.io/trading-ideas-bot/";
 const labels = {long: "לונג", short: "שורט", none: "בלי כיוון"};
-const ranges = [[4, "4 שעות"], [12, "12 שעות"], [24, "24 שעות"], [72, "3 ימים"], [168, "7 ימים"]];
+const ranges = [[4, "4 שעות"], [12, "12 שעות"], [24, "24 שעות"], [48, "48 שעות"], [72, "3 ימים"], [168, "7 ימים"]];
 let hours = 4;
 let chosen = null;  // {names, at}; null means the default list
 let settings = null;  // stored copy shared between devices, when the host offers one
@@ -204,12 +227,85 @@ function drawCoins() {
   if (!names().length) coins.append(el("p", "dim", "לא נבחרו מטבעות. לחץ על \"הוספת מטבעות\"."));
   for (const box of coins.querySelectorAll("details")) if (open.has(box.dataset.key)) box.open = true;
 }
+function take(fresh) {  // returns how many ideas were not here before
+  if (!fresh || (data && fresh.updated <= data.updated)) return 0;
+  const all = d => d ? d.coins.flatMap(coin => coin.ideas.map(idea => idea.id)) : [];
+  const old = new Set(all(data));
+  data = fresh;
+  draw();
+  return all(fresh).filter(id => !old.has(id)).length;
+}
 async function poll() {
   try {
-    const fresh = await (await fetch("data.json")).json();
-    if (fresh && (!data || fresh.updated !== data.updated)) { data = fresh; draw(); }
+    take(await (await fetch("data.json", {cache: "no-cache"})).json());
   } catch {}
   setTimeout(poll, data ? 60000 : 3000);
+}
+function github(path, token, options = {}) {
+  return fetch("https://api.github.com/repos/" + repo + path, {cache: "no-store", ...options,
+    headers: {Accept: "application/vnd.github.raw+json", ...(token && {Authorization: "Bearer " + token})}});
+}
+function readToken() { try { return localStorage.getItem("token"); } catch { return null; } }
+async function sync(token, say) {
+  const asked = Date.now();
+  const reply = await github("/actions/workflows/publish.yml/dispatches", token,
+    {method: "POST", body: JSON.stringify({ref: "main"})});
+  if ([401, 403, 404].includes(reply.status)) {
+    try { localStorage.removeItem("token"); } catch {}
+    document.getElementById("key").hidden = false;
+    return say("GitHub לא קיבל את המפתח. צריך להדביק מפתח תקין.", true);
+  }
+  if (!reply.ok) return say("GitHub החזיר שגיאה " + reply.status + ". נסה שוב בעוד רגע.", true);
+  while (Date.now() - asked < 6 * 6e4) {
+    say("אוסף עכשיו מ-TradingView… " + Math.round((Date.now() - asked) / 1000) + " שניות");
+    await new Promise(done => setTimeout(done, 10000));
+    let fresh;
+    try {  // read from the branch: the site itself takes longer to refresh
+      const path = "/contents/data.json?ref=gh-pages";
+      let file = await github(path, token);
+      if (!file.ok) file = await github(path);  // the key may cover Actions only
+      if (file.ok) fresh = await file.json();
+    } catch {}
+    // A build that was already running when the button was pressed does not count.
+    if (fresh && new Date(fresh.updated) >= asked - 5000) {
+      const n = take(fresh);
+      return say(n === 0 ? "מסונכרן. אין ניתוחים חדשים." : n === 1 ? "מסונכרן. נוסף ניתוח אחד." : "מסונכרן. נוספו " + n + " ניתוחים.");
+    }
+  }
+  say("העדכון לא הסתיים בזמן. הנתונים הקודמים נשארו.", true);
+}
+function setUpSync() {
+  const box = document.getElementById("sync"), form = document.getElementById("key");
+  if (live) return;  // the local server refreshes by itself
+  if (!repo) {  // other hosts block the connection the button needs
+    const link = el("a", "", "לעדכון מיידי: האתר הציבורי");
+    link.href = publicSite;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return box.append(link);
+  }
+  const button = el("button", "", "עדכן עכשיו"), status = el("span", "dim");
+  status.setAttribute("role", "status");
+  const say = (text, bad) => { status.textContent = text; status.className = bad ? "short" : "dim"; };
+  const run = async () => {
+    const token = readToken();
+    if (!token) { form.hidden = !form.hidden; return; }
+    button.disabled = true;
+    say("שולח בקשה…");
+    try { await sync(token, say); } catch { say("אין חיבור ל-GitHub. נסה שוב.", true); }
+    button.disabled = false;
+  };
+  button.onclick = run;
+  document.getElementById("repo").textContent = repo;
+  form.onsubmit = event => {
+    event.preventDefault();
+    const input = document.getElementById("token");
+    try { localStorage.setItem("token", input.value.trim()); } catch { return say("הדפדפן חוסם שמירה, ולכן אי אפשר להפעיל את הכפתור.", true); }
+    input.value = "";
+    form.hidden = true;
+    run();
+  };
+  box.append(button, status);
 }
 document.getElementById("search").oninput = drawPicker;
 try { adopt(JSON.parse(localStorage.getItem("coins"))); } catch {}
@@ -224,7 +320,8 @@ draw();
   if (chosen && !(saved.exists && saved.data().at >= chosen.at)) await doc.set(chosen);
 })().catch(() => {});
 setInterval(showAge, 60000);
-if (live) poll();
+setUpSync();
+if (live || repo) poll();
 </script>
 </body>
 </html>

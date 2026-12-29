@@ -1,9 +1,8 @@
-# Rebuilds the dashboard every hour and publishes it through the gh-pages branch.
+# Rebuilds the dashboard and publishes it through the gh-pages branch. Started every 15
+# minutes by tick.yml, and by the "update now" button on the page.
 name: Publish dashboard
 
 on:
-  schedule:
-    - cron: "17 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -24,3 +23,5 @@ jobs:
         run: python3 -m unittest
       - name: Build and publish
         run: ./publish.sh
+        env:
+          VERDICTS_BRANCH: claude/brave-newton-51kcmg

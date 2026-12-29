@@ -1,6 +1,7 @@
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import bot
 
@@ -89,6 +90,48 @@ class BotTest(unittest.TestCase):
         self.assertEqual({c["name"]: len(c["ideas"]) for c in data["coins"]},
                          {"X": 2, "HYPE": 2, "OLD": 0})
         self.assertEqual(data["defaults"], ["X"])
+
+    def test_coin_pages_add_what_the_feed_misses(self):
+        def get(url):
+            if "/markets/" in url:
+                return page([raw(1)])
+            if "/symbols/XUSDT/" in url:
+                return page([raw(1), raw(2)])
+            raise bot.NoSuchPage("404")
+
+        data = bot.collect({"days": 7, "max_pages": 1, "coins": []}, get, 0)
+        self.assertEqual([(c["name"], len(c["ideas"]), c["errors"]) for c in data["coins"]],
+                         [("X", 2, [])])
+
+    def test_quiet_coins_are_all_read_within_four_turns(self):
+        known = {f"crypto/{n}": f"C{n}" for n in range(10)}
+        urls = []
+
+        def get(url):
+            urls.append(url)
+            return page([])
+
+        class Clock(datetime):
+            turn = 0
+
+            @classmethod
+            def now(cls, tz=None):
+                return NOW + timedelta(minutes=15 * cls.turn)
+
+        with mock.patch.object(bot, "datetime", Clock):
+            for Clock.turn in range(4):
+                bot.collect({"days": 7, "max_pages": 1, "coins": []}, get, 0, dict(known))
+        for name in known.values():
+            self.assertEqual(sum(f"/{name}USDT/" in url for url in urls), 1)
+
+    def test_previous_ideas_are_kept_while_in_range(self):
+        ideas, _ = bot.parse_page(page([raw(1, 0), raw(2, hours=999), raw(3)]))
+        ideas[0].update(direction="short", inferred=True)
+        previous = {"coins": [{"name": "X", "ideas": ideas}]}
+        config = {"days": 7, "max_pages": 1, "coins": [{"name": "X", "symbols": ["XUSDT"]}]}
+        coin = bot.collect(config, lambda url: page([raw(3, 2)]), 0, None, previous)["coins"][0]
+        self.assertEqual({i["id"]: i["direction"] for i in coin["ideas"]}, {1: "none", 3: "short"})
+        self.assertFalse(any("inferred" in i for i in coin["ideas"]))
 
     def test_verdicts_fill_only_untagged_ideas(self):
         ideas, _ = bot.parse_page(page([raw(1, 1), raw(2, 0), raw(3, 0), raw(4, 0)]))

@@ -4,13 +4,22 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# The coin list grows over time; carry it over from the last published version.
+site=$(mktemp -d)
+previous="$site.previous.json"
+
+# The coin list grows over time, and ideas TradingView skips this time may have been read
+# last time; carry both over from the last published version.
 if git fetch --quiet --depth 1 origin gh-pages 2>/dev/null; then
   git show FETCH_HEAD:seen_coins.json > seen_coins.json || rm -f seen_coins.json
+  git show FETCH_HEAD:data.json > "$previous" 2>/dev/null || rm -f "$previous"
 fi
 
-site=$(mktemp -d)
-python3 bot.py --build "$site/index.html"
+# Directions judged from the text are recorded on a working branch between merges.
+if [ -n "${VERDICTS_BRANCH:-}" ] && git fetch --quiet --depth 1 origin "$VERDICTS_BRANCH" 2>/dev/null; then
+  git show FETCH_HEAD:verdicts.json > "$site.verdicts" && cp "$site.verdicts" verdicts.json
+fi
+
+python3 bot.py --build "$site/index.html" --data "$site/data.json" --previous "$previous"
 cp seen_coins.json "$site/"
 touch "$site/.nojekyll"
 

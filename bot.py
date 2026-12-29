@@ -9,6 +9,9 @@ Judging ideas whose author set no direction (done by a reader, not by keywords):
 python bot.py --collect data.json            collect, and list untagged ideas not judged yet
 python bot.py --verdict 123=short 456=none   record what their text says
 python bot.py --build out.html --from data.json
+
+--previous FILE keeps the ideas of an earlier --collect or --data file that are still in
+range. TradingView's lists sometimes skip ideas, so one pass alone can miss some.
 """
 import argparse
 import json
@@ -18,6 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 SITE = "https://www.tradingview.com"
 USER_AGENT = "trading-ideas-bot/1.0"
 REQUEST_DELAY = 1.0
+WORKERS = 6
 VERDICTS = HERE / "verdicts.json"
 KNOWN_COINS = HERE / "known_coins.json"  # shipped starting list, {logo id: name}
 SEEN_COINS = HERE / "seen_coins.json"  # coins met since then, local only
@@ -40,6 +45,10 @@ INIT_DATA = re.compile(
 
 class IdeasError(Exception):
     """A page could not be fetched or understood."""
+
+
+class NoSuchPage(IdeasError):
+    """TradingView has no such page, for example a pair that is not traded."""
 
 
 def find_ideas(node):
@@ -100,15 +109,21 @@ def parse_idea(raw):
     }
 
 
-def fetch(url):
+def fetch(url, tries=2):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
-        raise IdeasError(f"TradingView החזיר שגיאה {error.code}") from error
+        if error.code == 404:
+            raise NoSuchPage("TradingView החזיר שגיאה 404") from error
+        problem = IdeasError(f"TradingView החזיר שגיאה {error.code}")
     except OSError as error:
-        raise IdeasError(f"אין חיבור ל-TradingView: {error}") from error
+        problem = IdeasError(f"אין חיבור ל-TradingView: {error}")
+    if tries > 1:
+        time.sleep(5)
+        return fetch(url, tries - 1)
+    raise problem
 
 
 def collect_list(path, since, max_pages, get=fetch, delay=REQUEST_DELAY):
@@ -152,49 +167,86 @@ def name_coins(ideas, known):
                 known[logo] = name
 
 
-def collect(config, get=fetch, delay=REQUEST_DELAY, known=None):
-    """Collect the configured coins in full, and every other coin from the all-crypto feed."""
+def still_recent(previous, since):
+    """Return {coin name: ideas} of an earlier result that are still in range."""
+    kept = {}
+    for coin in (previous or {"coins": []})["coins"]:
+        for idea in coin["ideas"]:
+            if datetime.fromisoformat(idea["created"]) >= since:
+                idea = dict(idea)
+                if idea.pop("inferred", False):
+                    idea["direction"] = "none"  # verdicts are applied again later
+                kept.setdefault(coin["name"], []).append(idea)
+    return kept
+
+
+def collect(config, get=fetch, delay=REQUEST_DELAY, known=None, previous=None):
+    """Collect every coin from its own pages and from the all-crypto feed.
+
+    The feed alone misses about a quarter of the ideas. The configured coins and those with
+    recent ideas are read every time, and the quiet ones in turns, a quarter each time.
+    """
     known = {} if known is None else known
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=config["days"])
-    coins = []
-    for coin in config["coins"]:
-        ideas, errors, truncated = [], [], False
-        for symbol in coin["symbols"]:
-            try:
-                found, cut = collect_list(f"symbols/{symbol}", since, config["max_pages"], get, delay)
-                ideas += found
-                truncated = truncated or cut
-            except IdeasError as error:
-                errors.append(f"{symbol}: {error}")
-        coins.append({"name": coin["name"], "ideas": ideas,
-                      "truncated": truncated, "errors": errors})
-    defaults = [coin["name"] for coin in coins]
-    errors = []
-    try:
-        feed, _ = collect_list(ALL_CRYPTO, since, ALL_CRYPTO_PAGES, get, delay)
-    except IdeasError as error:
-        feed, errors = [], [f"רשימת כל המטבעות: {error}"]
+    kept = still_recent(previous, since)
+    defaults = [coin["name"] for coin in config["coins"]]
+
+    def read(path, max_pages):
+        try:
+            return *collect_list(path, since, max_pages, get, delay), None
+        except IdeasError as error:
+            return [], False, error
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        configured = [(coin["name"], symbol, pool.submit(read, f"symbols/{symbol}", config["max_pages"]))
+                      for coin in config["coins"] for symbol in coin["symbols"]]
+        feed, _, error = pool.submit(read, ALL_CRYPTO, ALL_CRYPTO_PAGES).result()
+        errors = [f"רשימת כל המטבעות: {error}"] if error else []
+        name_coins(feed, known)
+        active = {known[idea["coin"][0]] for idea in feed if idea["coin"]} | set(kept)
+        others = sorted(set(known.values()) - set(defaults))
+        quiet = [name for name in others if name not in active]
+        turn = int(now.timestamp() // 900) % 4
+        chosen = [name for name in others if name in active] + quiet[turn::4]
+        extra = [(name, pool.submit(read, f"symbols/{name}{quote}", config["max_pages"]))
+                 for name in chosen for quote in ("USDT", "USD")]
+
+    by_name = {name: {"name": name, "ideas": [], "truncated": False, "errors": []}
+               for name in defaults}
+    for name, symbol, result in configured:
+        ideas, cut, error = result.result()
+        by_name[name]["ideas"] += ideas
+        by_name[name]["truncated"] |= cut
+        if error:
+            by_name[name]["errors"].append(f"{symbol}: {error}")
+    problems = {}
+    for name, result in extra:
+        ideas, _, error = result.result()
+        feed += ideas
+        if error and not isinstance(error, NoSuchPage):
+            problems.setdefault(name, []).append(str(error))
     name_coins(feed, known)
-    by_name = {coin["name"]: coin for coin in coins}
     for name in sorted(set(known.values()) - set(defaults)):
-        by_name[name] = {"name": name, "ideas": [], "truncated": False, "errors": []}
+        by_name[name] = {"name": name, "ideas": [], "truncated": False,
+                         "errors": problems.get(name, [])}
     for idea in feed:
         if idea["coin"]:
             by_name[known[idea["coin"][0]]]["ideas"].append(idea)
-    for coin in by_name.values():
+    for name, coin in by_name.items():
+        # Kept ideas come last, so the fresh copy of an idea wins.
         coin["ideas"] = [{k: v for k, v in idea.items() if k != "coin"}
-                         for idea in merge(coin["ideas"])]
+                         for idea in merge(coin["ideas"] + kept.get(name, []))]
     return {"updated": now.isoformat(), "days": config["days"], "defaults": defaults,
             "errors": errors, "coins": list(by_name.values())}
 
 
-def collect_and_remember(config):
+def collect_and_remember(config, previous=None):
     known = {}
     for path in (KNOWN_COINS, SEEN_COINS):
         if path.exists():
             known.update(json.loads(path.read_text(encoding="utf-8")))
-    data = collect(config, known=known)
+    data = collect(config, known=known, previous=previous)
     SEEN_COINS.write_text(json.dumps(known, indent=1, sort_keys=True), encoding="utf-8")
     return data
 
@@ -257,14 +309,7 @@ def serve(config_path, port):
             try:
                 config = load_config(config_path)  # re-read, so list edits apply live
                 minutes = max(5, config["refresh_minutes"])
-                fresh = collect_and_remember(config)
-                # Keep the previous results of a coin that could not be read this time.
-                old = {c["name"]: c for c in (state["data"] or {"coins": []})["coins"]}
-                for coin in fresh["coins"]:
-                    failed = coin["errors"] or (
-                        fresh["errors"] and coin["name"] not in fresh["defaults"])
-                    if failed and not coin["ideas"] and coin["name"] in old:
-                        coin["ideas"] = old[coin["name"]]["ideas"]
+                fresh = collect_and_remember(config, state["data"])
                 apply_verdicts(fresh, load_verdicts())
                 state["data"] = fresh
                 print("Updated:", summary(fresh), flush=True)
@@ -319,6 +364,8 @@ def main():
     parser.add_argument("--build", metavar="FILE", help="write a static page and exit")
     parser.add_argument("--collect", metavar="FILE", help="save collected ideas and exit")
     parser.add_argument("--from", dest="source", metavar="FILE", help="build from --collect output")
+    parser.add_argument("--previous", metavar="FILE", help="earlier results to keep ideas from")
+    parser.add_argument("--data", metavar="FILE", help="with --build, also save the page's data")
     parser.add_argument("--verdict", nargs="+", metavar="ID=DIR", help="record directions and exit")
     parser.add_argument("--no-images", action="store_true", help="leave chart images out")
     parser.add_argument("--port", type=int, default=8000)
@@ -333,7 +380,10 @@ def main():
     if args.source:
         data = json.loads(Path(args.source).read_text(encoding="utf-8"))
     else:
-        data = collect_and_remember(load_config(args.config))
+        previous = None
+        if args.previous and Path(args.previous).exists():
+            previous = json.loads(Path(args.previous).read_text(encoding="utf-8"))
+        data = collect_and_remember(load_config(args.config), previous)
     for error in data["errors"]:
         print(error, file=sys.stderr)
     for coin in data["coins"]:
@@ -354,6 +404,8 @@ def main():
             for idea in coin["ideas"]:
                 idea["image"] = None
     Path(args.build).write_text(render(data), encoding="utf-8")
+    if args.data:
+        Path(args.data).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     print(summary(data))
 
 
