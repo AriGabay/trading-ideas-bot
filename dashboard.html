@@ -103,6 +103,7 @@ const repo = hosted && hosted[1] + "/" + location.pathname.split("/")[1];
 const publicSite = "https://arigabay.github.io/trading-ideas-bot/";
 const labels = {long: "לונג", short: "שורט", none: "בלי כיוון"};
 const ranges = [[4, "4 שעות"], [12, "12 שעות"], [24, "24 שעות"], [48, "48 שעות"], [72, "3 ימים"], [168, "7 ימים"]];
+const titles = {XAU: "XAU (זהב)"};
 let hours = 4;
 let onlyFavorites = false;
 // Each choice is {names, at}, or null before one was made. doc is a copy shared between
@@ -162,6 +163,7 @@ function ideaNode(idea) {
 function isFavorite(author) {
   return authors().some(name => name.toLowerCase() === author.toLowerCase());
 }
+function title(name) { return titles[name] || name; }
 function inRange(coin) {
   const since = new Date(data.updated) - hours * 36e5;  // counted back from the last update
   return coin.ideas.filter(i => new Date(i.created) >= since);
@@ -204,14 +206,14 @@ function drawFavorites() {
 function drawPicker() {
   const query = document.getElementById("search").value.trim().toUpperCase();
   const rows = data.coins.map(coin => [coin.name, inRange(coin).length])
-    .filter(([name]) => name.toUpperCase().includes(query))
+    .filter(([name]) => title(name).toUpperCase().includes(query))
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   document.getElementById("list").replaceChildren(...rows.map(([name, n]) => {
     const row = el("label"), box = el("input");
     box.type = "checkbox";
     box.checked = names().includes(name);
     box.onchange = () => toggle(name);
-    row.append(box, el("strong", "", name), el("span", "dim", n === 1 ? "ניתוח אחד" : n ? n + " ניתוחים" : "אין בטווח הזה"));
+    row.append(box, el("strong", "", title(name)), el("span", "dim", n === 1 ? "ניתוח אחד" : n ? n + " ניתוחים" : "אין בטווח הזה"));
     return row;
   }));
   if (!rows.length) document.getElementById("list").append(el("p", "dim", "לא נמצא מטבע כזה ברשימה."));
@@ -221,7 +223,7 @@ function coinNode(coin) {
   const box = el("details", "coin");
   box.dataset.key = "c" + coin.name;
   const head = el("summary"), top = el("div", "top"), bar = el("div", "bar");
-  top.append(el("strong", "", coin.name));
+  top.append(el("strong", "", title(coin.name)));
   for (const direction of ["long", "short", "none"]) {
     const n = ideas.filter(i => i.direction === direction).length;
     top.append(el("span", "count " + direction, n + " " + labels[direction]));

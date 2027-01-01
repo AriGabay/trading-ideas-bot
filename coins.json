@@ -1,12 +1,13 @@
 {
   "days": 2,
-  "max_pages": 12,
+  "max_pages": 20,
   "refresh_minutes": 15,
   "often": ["SOL", "DOGE", "ZEC", "ARB", "INJ"],
   "coins": [
     { "name": "BTC", "symbols": ["BTCUSDT", "BTCUSD"] },
     { "name": "ETH", "symbols": ["ETHUSDT", "ETHUSD"] },
     { "name": "BNB", "symbols": ["BNBUSDT", "BNBUSD"] },
-    { "name": "ENA", "symbols": ["ENAUSDT", "ENAUSD"] }
+    { "name": "ENA", "symbols": ["ENAUSDT", "ENAUSD"] },
+    { "name": "XAU", "symbols": ["XAUUSD"] }
   ]
 }

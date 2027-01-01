@@ -90,6 +90,17 @@ class BotTest(unittest.TestCase):
                          {"X": 2, "HYPE": 2, "OLD": 0})
         self.assertEqual(data["defaults"], ["X"])
 
+    def test_configured_gold_is_read_from_its_own_page(self):
+        gold = raw(1, symbol={"name": "OANDA:XAUUSD", "short_name": "XAUUSD", "direction": 2})
+
+        def get(url):
+            return page([gold] if "/symbols/XAUUSD/" in url else [])
+
+        config = {"days": 7, "max_pages": 1, "coins": [{"name": "XAU", "symbols": ["XAUUSD"]}]}
+        data = bot.collect(config, get, 0)
+        self.assertEqual([(c["name"], [i["direction"] for i in c["ideas"]]) for c in data["coins"]],
+                         [("XAU", ["short"])])
+
     def test_coin_pages_add_what_the_feed_misses(self):
         def get(url):
             if "/markets/" in url:
